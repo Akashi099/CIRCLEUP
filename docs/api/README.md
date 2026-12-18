@@ -24,8 +24,28 @@ Only one UUIDv4 header is accepted. Missing, duplicate, malformed, wallet-shaped
 
 No in-process ID history is stored. Configure the external deployment log collector for at most seven days and a bounded storage quota (recommended 100 MiB per instance). The existing stdout transport cannot enforce an external collector retention policy. Avoid exporting IDs to analytics.
 
+## API stability and compatibility
+
+The version label in `v1/openapi.json` describes the HTTP wire contract, not the SDK's TypeScript surface. Both are supported APIs for external consumers, and both follow the package-level stability guidance in [the public API stability reference](../api-stability.md) (see also the package READMEs for the SDK, indexer and app entry points).
+
+- **Supported:** documented routes, request/response shapes, status codes, error envelopes, pagination semantics, correlation ID behavior, and the SDK types/clients generated from or aligned with these schemas.
+- **Not supported:** deep imports into `src/` internals, helpers exported only for tests, and undocumented response fields. Extra response fields are compatible additions, but consumers must not depend on them.
+- **Compatible changes:** additive optional fields, new endpoints, new optional query parameters, relaxed validation, and clarified documentation. These ship within the current version and are recorded in the changelog.
+- **Breaking changes:** removing or renaming a route, field, or enum value; tightening validation; changing status codes, ordering, pagination defaults/limits, or error envelopes. These require a new API version directory (`v2/`), a migration note, and a deprecation window announced in the changelog and release notes.
+
+### Deprecation practice
+
+Mark deprecated fields and parameters in the OpenAPI document with `deprecated: true` plus a description naming the replacement and the earliest removal version. Keep deprecated behavior working for at least one minor release after announcement, and keep the SDK emitting a console warning when a deprecated option is used. Remove deprecated items only in a new API version.
+
+### Compatibility checks
+
+CI enforces the contract in several ways: OpenAPI linting, an inventory of Express GET routes, validation of representative SDK bodies, and normalized source hashes that force review when implementations change. Two additional guards protect the public surface:
+
+- **Export-removal guard:** a test compares the packages' documented public exports against a checked-in snapshot and fails when a supported export disappears or changes shape without an explicit snapshot update in the same change.
+- **Public example compilation:** the examples in the package READMEs and `examples/` are compiled against the documented public entry points, so they fail if an example deep-imports private files or relies on an unsupported export.
+
 ## Maintaining the reference
 
-Update JSON, SDK wire schemas/types and fixtures together. CI lints OpenAPI, inventories Express GET routes, validates representative SDK bodies, and checks normalized source hashes to force review when implementations change. After reviewing edits, update x-source-sha256 using scripts/update-http-contract.cjs. Hashes require review but do not prove semantic equivalence. Breaking changes require a new version and migration notes.
+Update JSON, SDK wire schemas/types and fixtures together. CI lints OpenAPI, inventories Express GET routes, validates representative SDK bodies, and checks normalized source hashes to force review when implementations change. After reviewing edits, update x-source-sha256 using scripts/update-http-contract.cjs. Hashes require review but do not prove semantic equivalence. Breaking changes require a new version and migration notes, and any change to the supported export list must update the export-removal guard snapshot alongside the stability documentation.
 
 This patch was prepared without executing commands. Payload measurements, EXPLAIN plans and provider quota measurements were not collected. Measure maximum pages and grouped overflow on staging before tuning deployment settings.

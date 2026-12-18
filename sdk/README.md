@@ -68,12 +68,36 @@ classifySdkError(err, stage?) maps a TxFailure, WalletFailure, IndexerError, Rpc
 - An unrecognised error is classified as "unknown" and is not retryable.
 - SdkError.from(err) wraps any failure for throwing. The raw value stays on a non-enumerable `cause`, so it is left out of JSON.
 
-## Compatibility and Semantic Versioning Policy
+## Public API stability
 
-For versioning guarantees, deprecation timelines, release checklists, and migration paths, see [docs/SDK_COMPATIBILITY.md](../docs/SDK_COMPATIBILITY.md).
+For versioning guarantees, deprecation timelines, release checklists, and migration paths, see [docs/SDK_COMPATIBILITY.md](../docs/SDK_COMPATIBILITY.md). The wire-level contract for indexer reads is in the [versioned HTTP reference](../docs/api/README.md).
 
-- **Supported Surface**: Only symbols exported from `@circleup/sdk` root (`sdk/src/index.ts`). Deep imports are unsupported.
-- **Pre-1.0 SemVer**: `0.x.Y` patch releases are backward-compatible. `0.X.0` minor releases introduce major features or breaking/ABI updates.
-- **Deprecations**: Kept for a minimum of 1 minor release with `@deprecated` replacements.
-- **Privacy & State Isolation**: Zero telemetry without opt-in `TxLogger`. Multi-client instances run completely isolated in the same process.
+### Supported surface
+
+- **Supported API**: only the symbols exported from the package root, `@circleup/sdk` (`sdk/src/index.ts`), as listed in the package `exports` map. Consumers import from `@circleup/sdk` and nothing else.
+- **Deep imports are not supported**: paths such as `@circleup/sdk/dist/...`, `@circleup/sdk/src/...` or any subpath not declared in the `exports` map are internal implementation details. They may change or disappear in any release, including a patch.
+- **Internal and test-only helpers**: some helpers are exported from `src/index.ts` only so tests and workspace scripts can reach them (for example low-level encoding, retry and classification internals). Being exported does not make a symbol stable API. The authoritative list of supported exports lives in the compatibility test described below; anything not on that list is internal.
+- **Examples**: every file under `examples/` must compile against the documented root entry point only. A public example that needs a deep import is a bug in the example, not a reason to widen the surface.
+
+### Deprecation practice
+
+- Deprecated exports stay exported and functional for at least one minor release, and are marked with `@deprecated` in JSDoc naming the replacement.
+- Removal happens only in a release that the policy allows to break compatibility, and is called out in the changelog under "Removed".
+- New behaviour is added alongside the old one first; existing signatures are not silently changed.
+
+### Versioning and changelog
+
+- Pre-1.0 SemVer: `0.x.Y` patch releases are backward-compatible; `0.X.0` minor releases may introduce features or breaking/ABI updates. Breaking changes to the supported surface require a minor bump and a changelog entry with a migration note.
+- Every user-visible change to the supported surface gets a changelog entry describing what changed, whether it is breaking, and what to do instead. Internal-only changes do not need one.
+- Release checklists and the full policy live in [docs/SDK_COMPATIBILITY.md](../docs/SDK_COMPATIBILITY.md).
+
+### Compatibility testing
+
+- `sdk/test/publicApi.test.ts` pins the supported export list. Removing or renaming a supported export fails the test, so accidental removals are caught in review rather than by consumers.
+- Adding an export is allowed; promoting an internal helper to supported API means adding it to that list deliberately, in the same change that documents it here.
+- The example build (`examples/public-api.ts` and the rest of `examples/`) is part of the verification workflow and must compile against the root entry point.
+
+### Privacy and state isolation
+
+Zero telemetry without opt-in `TxLogger`. Multi-client instances run completely isolated in the same process.
 

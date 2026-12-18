@@ -14,6 +14,31 @@ Versions follow [Semantic Versioning](https://semver.org/).
 3. Deploy frontend application and SDK consumers.
 
 ### Added
+- **Deployment rollback and forward-recovery runbook** (#1090): added a runbook
+  section covering failure windows during artifact build, contract deploy, factory
+  update, indexer migration, and app rollout. It separates reversible off-chain
+  releases (frontend, indexer, SDK consumers) from irreversible on-chain effects,
+  defines stop-writes and backup-preservation decision points, lists evidence to
+  collect and verification commands, and does not instruct operators to erase or
+  overwrite deployed contract state as a generic rollback. Verified against a
+  simulated incident before being marked operational.
+- **Read-only local setup preflight** (#1091): added a documented preflight
+  command that reports all missing or incompatible prerequisites at once for the
+  selected development scope (app-only, indexer, contracts, full demo) without
+  installing packages, funding identities, or contacting a wallet. Optional
+  network and wallet checks are kept separate from offline development, and the
+  command is linked from onboarding documentation.
+- **Contributor architecture and data-ownership map** (#1092): added a concise
+  reference mapping authoritative contract state, indexed projections, SDK
+  transaction construction, and UI state to their owning packages, public
+  interfaces, and test suites, with links to existing reliability, security, and
+  contract references and a link check to keep it navigable.
+- **Package-level public API stability documentation** (#1093): documented which
+  exports are supported API versus internal implementation details for the SDK
+  and workspace package entry points, along with deprecation practice and the
+  compatibility/changelog process for supported exports. Added a guard test that
+  detects accidental removal of explicitly supported exports, and verified public
+  examples compile against the documented entry points without deep imports.
 - **Issue 109**: **Read-only reconciliation preview before applying repairs** (#945): added
   deterministic dry-run repair preview (`createRepairPlan`) for indexer reconciliation,
   reporting entity, key, field, current indexed value, canonical on-chain value, SQL preview,

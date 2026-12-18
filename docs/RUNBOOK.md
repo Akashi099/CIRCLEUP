@@ -30,6 +30,14 @@ For the SDK API reference and contract invariants see [README.md](../README.md).
   - [Contract Deployment Order](#contract-deployment-order)
   - [Post-Deployment Configuration](#post-deployment-configuration)
   - [Updating the App and Indexer](#updating-the-app-and-indexer)
+- [Deployment Rollback and Forward-Recovery](#deployment-rollback-and-forward-recovery)
+  - [Reversible vs. Irreversible Effects](#reversible-vs-irreversible-effects)
+  - [Failure Windows and Safe Next Steps](#failure-windows-and-safe-next-steps)
+  - [Stop-Write Decision Points](#stop-write-decision-points)
+  - [Evidence to Collect](#evidence-to-collect)
+  - [Verification Commands](#verification-commands)
+  - [Escalation Paths](#escalation-paths)
+  - [Simulated-Incident Exercise Checklist](#simulated-incident-exercise-checklist)
 - [Database Operations](#database-operations)
   - [Running Migrations](#running-migrations)
   - [Checking Schema Health](#checking-schema-health)
@@ -783,6 +791,244 @@ If the indexer schema changed (new migration file added):
 npm run migrate          # applies pending migrations
 npm run migrate:check    # verify schema is clean before restarting
 ```
+
+---
+
+## Deployment Rollback and Forward-Recovery
+
+This section is the response plan for a failed or incorrect deployment. It
+distinguishes **reversible off-chain releases** (app code, indexer code, indexer
+database) from **irreversible on-chain effects** (deployed contracts, contract
+storage, submitted transactions).
+
+> **Status: not yet operational.** This runbook section becomes operational
+> only after it has been exercised end-to-end against a disposable testnet or a
+> simulated incident, using the checklist at the end of this section. Until
+> then, treat it as a draft plan and escalate before acting on it.
+
+### Reversible vs. Irreversible Effects
+
+| Layer | Reversible? | What "rollback" actually means |
+|---|---|---|
+| App (`app/`) | Yes | Redeploy the previous build/commit. No on-chain effect. |
+| Indexer code (`indexer/`) | Yes | Redeploy the previous build/commit. |
+| Indexer database | Yes, with a backup or replay | Restore an isolated backup or replay events from a ledger. Derived data only. |
+| SDK (`sdk/`) | Yes | Revert the package version used by app/scripts. |
+| Deployment scripts (`scripts/`) | Yes | Revert the commit; already-submitted transactions are unaffected. |
+| Contract WASM upload | **No** | The uploaded WASM remains on-ledger. A new upload is a new artifact. |
+| Contract deployment / initialization | **No** | The contract instance and its storage are permanent ledger state. |
+| Factory registry / reputation allowlist writes | **No** | `Circles`, `CircleCount`, authorized callers, and revocations are append-only ledger state. |
+| Any submitted transaction | **No** | Confirmed transactions cannot be erased, reverted, or overwritten. |
+
+**There is no generic rollback of deployed contract state.** Soroban does not
+provide an operation that deletes a contract, restores a previous storage
+snapshot, or undoes a confirmed transaction. Do not instruct operators to
+"roll back the contract", "restore the old factory", or "overwrite the
+deployed state". The only supported responses to an incorrect on-chain effect
+are:
+
+1. **Contain** — stop new writes and new traffic to the affected deployment.
+2. **Assess** — determine which circles, members, and funds are affected.
+3. **Forward-fix** — deploy corrected contracts as a *new* deployment and
+   migrate app/indexer configuration only after review, or ship a corrected
+   off-chain release.
+4. **Communicate** — tell affected users what is and is not recoverable.
+
+Existing contracts remain on-ledger indefinitely. Recovery of funds or state
+is not guaranteed by redeploying. Do not promise an emergency admin recovery
+path unless the deployed contract explicitly implements and has tested one
+(see [Admin Credential Incident Procedure](#admin-credential-incident-procedure)
+for the actual authority limits of each contract).
+
+### Failure Windows and Safe Next Steps
+
+Each window below lists the safe rollback boundary, the stop-write decision
+point, backup preservation, forward-fix options, and evidence to collect.
+
+#### Window 1 — Artifact build
+
+*Covers: `cargo build --target wasm32-unknown-unknown --release`, WASM hash
+generation, `contracts/expected-hashes.json` updates.*
+
+| Item | Guidance |
+|---|---|
+| Reversible? | Yes. Nothing has touched the chain. |
+| Safe rollback boundary | Discard the build output and revert the commit. No on-chain effect exists. |
+| Stop-write decision | None required — no writes have occurred. Do not proceed to deploy. |
+| Backup preservation | Not applicable. |
+| Forward-fix | Fix the source or toolchain mismatch, rebuild on the pinned toolchain (`npm run check:toolchain`), and re-verify hashes before deploying. |
+| Evidence | Build log, `rustc --version`, `cargo --version`, produced WASM hashes, `git rev-parse HEAD`. |
+
+#### Window 2 — Contract deploy
+
+*Covers: `npm run deploy:testnet`, WASM upload, `reputation` and
+`circle_factory` deployment, admin transfer to the factory.*
+
+| Item | Guidance |
+|---|---|
+| Reversible? | **No** once any transaction is confirmed. A partially completed deploy leaves permanent ledger state. |
+| Safe rollback boundary | Before the first confirmed transaction: abort freely. After it: there is no rollback — only containment and forward-fix. |
+| Stop-write decision | Stop immediately if any step fails or produces an unexpected address. Do **not** re-run the deploy script blindly: it will deploy a second set of contracts. |
+| Backup preservation | Snapshot `scripts/deployed.json` and `scripts/deployed-manifest.json` before and after the attempt; keep both copies. |
+| Forward-fix | Record the addresses that were actually created. Either continue the remaining steps manually against those addresses (if the failure was in a later step) or deploy a complete new set and migrate configuration after review. Never reuse a half-initialized contract. |
+| Evidence | Transaction hashes and results for every step, created contract IDs, the ledger of each transaction, the deploy script output (secrets are redacted automatically), and the manifest diff. |
+
+#### Window 3 — Factory update
+
+*Covers: changing the factory's configured reputation/token/WASM references,
+reputation allowlist changes, and any admin action on an existing deployment.*
+
+| Item | Guidance |
+|---|---|
+| Reversible? | **No.** Factory and reputation storage writes are permanent. Revocation of a reputation caller is permanent and cannot be undone. |
+| Safe rollback boundary | None after confirmation. The previous value is not restorable by any contract entry point. |
+| Stop-write decision | Stop all writes to the affected deployment the moment an incorrect factory or allowlist write is confirmed. Freeze app write paths operationally (see [Stop-Write Decision Points](#stop-write-decision-points)). |
+| Backup preservation | Take an indexer database backup **before** any factory update so the pre-change derived state is preserved for comparison. |
+| Forward-fix | Deploy corrected contracts as a new deployment, point app/indexer configuration at the new addresses after review, and communicate to members of circles on the old deployment. Do not attempt to "fix" the old factory in place. |
+| Evidence | The factory/reputation transaction hashes, before/after values read via RPC, affected circle addresses, and the indexer backup timestamp. |
+
+#### Window 4 — Indexer migration
+
+*Covers: `npm run migrate`, schema changes, and replay operations.*
+
+| Item | Guidance |
+|---|---|
+| Reversible? | Yes — the indexer database is derived state and can be restored or rebuilt. |
+| Safe rollback boundary | Stop the indexer before migrating. The pre-migration backup is the rollback point. |
+| Stop-write decision | Stop the indexer before applying any migration. If `migrate:check` reports `drifted` or `partial` after a migration, keep the indexer stopped and investigate. |
+| Backup preservation | Always take a `pg_dump --format=custom` backup immediately before migrating and verify it with `pg_restore --list`. Follow the isolated restore drill in [Database Backup and Restore](#database-backup-and-restore) — never restore directly over production. |
+| Forward-fix | Apply the missing migration, or restore the pre-migration backup into an isolated database, verify it, and promote it. If the backup is unusable, replay from the last known-good ledger. |
+| Evidence | `migrate:check` output before and after, the backup filename and its `pg_restore --list` output, `indexer_state.last_ledger` before and after, and the migration filenames applied. |
+
+#### Window 5 — App rollout
+
+*Covers: deploying a new `app/` build and any change to `app/src/lib/gating.ts`.*
+
+| Item | Guidance |
+|---|---|
+| Reversible? | Yes. The app holds no authoritative state. |
+| Safe rollback boundary | Redeploy the previous build. No on-chain effect. |
+| Stop-write decision | If the new build permits an action the contract would reject or that should be blocked (a gating regression), disable the write path operationally first, then roll back the build. |
+| Backup preservation | Not applicable to the app itself; preserve the indexer backup if the rollout coincided with a migration. |
+| Forward-fix | Roll back to the previous build, then ship a corrected build. Verify `gating.mutation.test.ts` passes before redeploying. |
+| Evidence | Deployed commit SHA, build log, the failing action and its reproduction steps, and any transaction hashes submitted through the bad build. |
+
+### Stop-Write Decision Points
+
+Stop writes when **any** of the following is true:
+
+- A contract deploy or factory update failed partway through and the resulting
+  on-chain state is not what was intended.
+- An incorrect contract address is configured in the app or indexer.
+- The indexer is in a `drifted` or `partial` schema state, or its cursor is
+  frozen while the chain advances.
+- A gating regression in the app allows an action that the contract would
+  reject or that should be blocked.
+- An administrative signer is suspected compromised (follow the
+  [Admin Credential Incident Procedure](#admin-credential-incident-procedure)).
+
+How to stop writes:
+
+1. **App write paths** — disable the affected action in the UI or take the
+   write route out of service. This does **not** stop direct contract calls;
+   say so in the incident record.
+2. **Indexer** — stop the process (`npm run stop:indexer`) so no further
+   derived writes occur while the database is being assessed.
+3. **Database** — take a backup before any further change so the pre-incident
+   derived state is preserved.
+4. **Announce** — tell users the deployment is read-only and what is affected.
+
+Do not use `close`, `cancel`, or `pause` as an improvised containment action
+unless the contract actually permits it for the affected circle — see the
+authority table in the [Admin Credential Incident Procedure](#admin-credential-incident-procedure).
+
+### Evidence to Collect
+
+Collect and timestamp (UTC) the following for every deployment incident. Never
+include private keys, recovery phrases, RPC credentials, or unredacted
+environment dumps.
+
+- Network name and passphrase (public values only).
+- Deployment manifest and `scripts/deployed.json` before and after the change.
+- Public contract addresses (factory, reputation, USDC) and affected circle
+  addresses.
+- Transaction hashes, results, and ledger numbers for every step attempted.
+- `git rev-parse HEAD` and the deployed build identifiers for app and indexer.
+- `npm run check:toolchain` and `npm run check:node` output.
+- Indexer `migrate:check` output, `indexer_state.last_ledger`, and the backup
+  filename with its `pg_restore --list` output.
+- Sanitized service logs and alert history.
+- A UTC timeline of actions taken and decisions made.
+
+### Verification Commands
+
+Read-only checks to run before and after any recovery action. None of these
+submit transactions or print secret values.
+
+```bash
+# Toolchain and runtime parity
+npm run check:node
+npm run check:toolchain
+
+# Environment inventory parity (prints variable names only, never values)
+npm run check:env
+
+# Indexer schema health
+npm run migrate:check --workspace=indexer
+
+# Indexer liveness and cursor
+curl -s http://localhost:3001/health | jq .
+curl -s http://localhost:3001/indexer/state | jq .
+
+# Per-circle reconciliation against chain state (read-only)
+npm run reconcile:circle --workspace=indexer -- <circle-address> --json
+
+# Backup integrity before any restore
+pg_restore --list backups/circleup_<timestamp>.dump | head -40
+
+# Mainnet readiness gate (read-only; required before any mainnet release)
+npm run mainnet:readiness -- --network mainnet --confirm-mainnet
+```
+
+### Escalation Paths
+
+The repository does not define named incident contacts. Operators must
+maintain the on-call and security contact route outside this repository and
+record it in the incident record.
+
+| Situation | Escalate to | Before escalating |
+|---|---|---|
+| Artifact build failure | Build/release owner | Confirm the pinned toolchain with `npm run check:toolchain` |
+| Contract deploy or factory update failure | Contract owner + on-call | Collect all transaction hashes and created addresses; stop writes |
+| Indexer migration failure | Indexer owner + on-call | Preserve the pre-migration backup; keep the indexer stopped |
+| App rollout regression | App owner + on-call | Roll back the build; record the failing action |
+| Suspected signer compromise | Security/on-call | Follow the [Admin Credential Incident Procedure](#admin-credential-incident-procedure) |
+| Any on-chain effect that cannot be forward-fixed | Contract owner + security | Do not promise recovery to users until a permitted path is verified |
+
+### Simulated-Incident Exercise Checklist
+
+This section is **not operational** until the following exercise has been
+completed against a disposable testnet deployment or a simulated incident, and
+the completion record has been added to the release notes.
+
+- [ ] Exercise on a disposable testnet deployment only — never mainnet, never
+      a deployment holding real user funds.
+- [ ] Simulate **Window 1**: break the build (wrong toolchain) and confirm
+      `npm run check:toolchain` fails with an actionable message.
+- [ ] Simulate **Window 2**: interrupt a deploy partway through and confirm the
+      operator stops, records the created addresses, and does not re-run the
+      script blindly.
+- [ ] Simulate **Window 3**: confirm the operator identifies that a factory or
+      allowlist write cannot be reverted and chooses forward-fix instead.
+- [ ] Simulate **Window 4**: take a backup, apply a migration, then restore into
+      an isolated database and pass every post-restore check.
+- [ ] Simulate **Window 5**: roll back an app build and confirm the previous
+      build serves correctly.
+- [ ] Confirm the stop-write steps were followed and announced.
+- [ ] Confirm the evidence list was collected in full, with no secrets.
+- [ ] Confirm the escalation route was reachable and recorded.
+- [ ] Record the exercise date, participants, simulated scenario, and any
+      corrections made to this section.
 
 ---
 

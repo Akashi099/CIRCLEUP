@@ -34,10 +34,24 @@ import {
   type StateSnapshot,
   // Deprecated symbol verification (issue #909 — planned removal in 0.4.0)
   type CircleDetailResponse,
+  // Stability documentation types (issue #1093)
+  type ApiStability,
+  type ApiSurfaceEntry,
 } from "@circleup/sdk";
 
 /** Verified import of deprecated alias — removed in 0.4.0. */
 export type PublicApiDeprecatedAliasCheck = CircleDetailResponse;
+
+/**
+ * Stability classification for a root export, as documented in
+ * docs/api-stability.md. Only `stable` and `deprecated` entries are supported
+ * API; `internal` entries are exported for tests or workspace scripts and may
+ * change without notice.
+ */
+export type PublicApiStabilityCheck = ApiStability;
+
+/** One row of the documented public surface inventory. */
+export type PublicApiSurfaceEntryCheck = ApiSurfaceEntry;
 
 /** Construct the top-level client from the documented config shape. */
 export function makeClient(): CircleUpClient {

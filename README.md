@@ -206,6 +206,25 @@ Install stellar-cli:
 cargo install --locked stellar-cli --features opt
 ```
 
+### 0. Run the local setup preflight (recommended)
+
+Before installing or building anything, run the read-only preflight check to see every missing or incompatible prerequisite at once:
+
+```bash
+npm run preflight -- --scope=full-demo
+```
+
+The command never installs packages, funds identities, or contacts a wallet. It only reports what is missing or out of date for the scope you select.
+
+| Scope | What it checks | Requires Docker | Requires network |
+|-------|----------------|-----------------|------------------|
+| `app` | Node.js ≥ 18, `app/.env.local` shape, workspace deps | No | No |
+| `indexer` | Node.js ≥ 18, `indexer/.env` shape, Postgres reachable at `DATABASE_URL` | Yes (local Postgres) | No |
+| `contracts` | Rust stable, `stellar-cli`, `contracts/` workspace | No | No |
+| `full-demo` | All of the above, plus `scripts/deployed.json` and demo env wiring | Yes | No |
+
+Optional network and wallet checks (Freighter extension, testnet RPC reachability, funded deployer identity) are kept separate from offline development and are only run when explicitly requested — see [`docs/PREFLIGHT.md`](./docs/PREFLIGHT.md) for the full check matrix and flags.
+
 ### 1. Clone and install dependencies
 
 ```bash
@@ -844,11 +863,19 @@ Step 4: Explorer
 
 1. Fork the repo
 2. Create a feature branch: `git checkout -b feat/your-feature`
-3. Make your changes, run tests
-4. For contract changes: `cargo test` in `contracts/`
-5. For TS changes: `npx tsc --noEmit` in the relevant package
-6. To estimate fees for a new contract entry-point: `stellar contract invoke --cost` (see [Gas and Storage Estimation](#gas-and-storage-estimation))
-7. Submit a pull request
+3. Run the preflight for your scope: `npm run preflight -- --scope=<app|indexer|contracts|full-demo>` (see [Run the local setup preflight](#0-run-the-local-setup-preflight-recommended))
+4. Make your changes, run tests
+5. For contract changes: `cargo test` in `contracts/`
+6. For TS changes: `npx tsc --noEmit` in the relevant package
+7. To estimate fees for a new contract entry-point: `stellar contract invoke --cost` (see [Gas and Storage Estimation](#gas-and-storage-estimation))
+8. Submit a pull request
+
+### Contributor references
+
+- **Architecture map (data ownership):** [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — which package owns contract truth, indexed projections, SDK calls, and UI state, plus the relevant test suites.
+- **Public API stability:** [`docs/API_STABILITY.md`](./docs/API_STABILITY.md) — supported exports per package, deprecation practice, and compatibility expectations.
+- **Local setup preflight:** [`docs/PREFLIGHT.md`](./docs/PREFLIGHT.md) — check matrix, flags, and which checks need Docker or network access.
+- **Reliability, security, and contract references:** [`docs/CONTRACT_REFERENCE.md`](./docs/CONTRACT_REFERENCE.md), [`docs/CONTRACT_TRUST_BOUNDARIES.md`](./docs/CONTRACT_TRUST_BOUNDARIES.md), [`docs/BOUNDED_BACKFILL.md`](./docs/BOUNDED_BACKFILL.md).
 
 ---
 

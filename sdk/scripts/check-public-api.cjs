@@ -31,6 +31,14 @@ const DIST_ENTRY = path.join(SDK_DIR, "dist", "index.d.ts");
 /** Exported from client.ts for unit tests only — never part of the root API. */
 const INTERNAL_ONLY = ["isTransientRpcError", "withRpcRetry", "mayHaveReachedServer", "withRpcReadDeadline", "optionalRead"];
 
+/**
+ * Committed list of explicitly supported root exports. Removing or renaming one
+ * of these is a breaking change and must be reflected here (and in the
+ * changelog) in the same change. Test-only helpers listed in INTERNAL_ONLY are
+ * never part of this list.
+ */
+const SUPPORTED_EXPORTS_SNAPSHOT = "sdk/api-surface.snapshot.json";
+
 /** Markdown and TypeScript files whose `@circleup/sdk` imports are documentation. */
 const DOC_SOURCES = [
   "README.md",
@@ -188,6 +196,79 @@ if (!fs.existsSync(DIST_ENTRY)) {
       }
     }
     console.log(`Root exports: ${exported.size} symbols.`);
+
+    // ── 1b. Supported exports must not disappear ─────────────────────────────
+    const snapshotAbs = path.join(REPO_DIR, SUPPORTED_EXPORTS_SNAPSHOT);
+    if (!fs.existsSync(snapshotAbs)) {
+      problems.push(
+        `${SUPPORTED_EXPORTS_SNAPSHOT} is missing — commit the list of supported root exports ` +
+          `(see docs/API_STABILITY.md).`,
+      );
+    } else {
+      let snapshot;
+      try {
+        snapshot = JSON.parse(fs.readFileSync(snapshotAbs, "utf8"));
+      } catch (err) {
+        problems.push(`${SUPPORTED_EXPORTS_SNAPSHOT} is not valid JSON: ${err.message.split("\n")[0]}`);
+        snapshot = null;
+      }
+      const supported = snapshot && Array.isArray(snapshot.exports) ? snapshot.exports : null;
+      if (snapshot && !supported) {
+        problems.push(`${SUPPORTED_EXPORTS_SNAPSHOT} must contain an "exports" array of symbol names.`);
+      }
+      if (supported) {
+        const internal = new Set(INTERNAL_ONLY);
+        for (const name of supported) {
+          if (internal.has(name)) {
+            problems.push(
+              `${SUPPORTED_EXPORTS_SNAPSHOT} lists "${name}", which is a test-only helper and not supported API.`,
+            );
+            continue;
+          }
+          if (!exported.has(name)) {
+            problems.push(
+              `supported export "${name}" is missing from the built root declaration (dist/index.d.ts). ` +
+                `Restore it, or — if the removal is intentional — update ${SUPPORTED_EXPORTS_SNAPSHOT} ` +
+                `and record the breaking change in CHANGELOG.md.`,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+// ── 1c. Documented public examples must resolve from the package root ────────
+
+/**
+ * Extract the `@circleup/sdk` specifiers used by fenced code blocks in docs and
+ * examples, so a documented example that stops resolving is caught here rather
+ * than by a reader.
+ */
+function documentedExampleImports(text) {
+  const names = [];
+  const fenceRe = /```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g;
+  let m;
+  while ((m = fenceRe.exec(text))) {
+    for (const name of rootImports(m[1])) names.push(name);
+  }
+  return names;
+}
+
+if (fs.existsSync(DIST_ENTRY)) {
+  const exported = builtExports();
+  if (exported) {
+    for (const rel of DOC_SOURCES.flatMap((s) => listFiles(s, [".md"]))) {
+      if (ILLUSTRATIVE_DOCS.has(rel)) continue;
+      for (const name of new Set(documentedExampleImports(read(rel)))) {
+        if (!exported.has(name)) {
+          problems.push(
+            `${rel} documents an example importing "${name}" from "@circleup/sdk", ` +
+              `but the built root declaration does not export it.`,
+          );
+        }
+      }
+    }
   }
 }
 
